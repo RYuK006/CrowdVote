@@ -1,0 +1,67 @@
+{
+  "data_source": "offline_bootstrap",
+  "test_users": 240,
+  "catalog_size": 383,
+  "results": [
+    {
+      "model": "Random Baseline",
+      "recall@5": 0.025,
+      "ndcg@5": 0.0125,
+      "mrr": 0.0188,
+      "warm_ndcg@5": 0.0121,
+      "cold_ndcg@5": 0.0143,
+      "p50_ms": 0.05,
+      "p95_ms": 0.1
+    },
+    {
+      "model": "Popularity Baseline (Control)",
+      "recall@5": 0.0125,
+      "ndcg@5": 0.0063,
+      "mrr": 0.0158,
+      "warm_ndcg@5": 0.0077,
+      "cold_ndcg@5": 0.0,
+      "p50_ms": 0.011,
+      "p95_ms": 0.029
+    },
+    {
+      "model": "Raw MiniLM-384 Mean Cosine",
+      "recall@5": 0.0917,
+      "ndcg@5": 0.0554,
+      "mrr": 0.0731,
+      "warm_ndcg@5": 0.0678,
+      "cold_ndcg@5": 0.0,
+      "p50_ms": 0.015,
+      "p95_ms": 0.018
+    },
+    {
+      "model": "Two-Tower Neural (PyTorch CPU)",
+      "recall@5": 0.075,
+      "ndcg@5": 0.0431,
+      "mrr": 0.0648,
+      "warm_ndcg@5": 0.0404,
+      "cold_ndcg@5": 0.0552,
+      "p50_ms": 0.636,
+      "p95_ms": 0.92
+    },
+    {
+      "model": "Two-Tower ONNX (FP32 CPU)",
+      "recall@5": 0.075,
+      "ndcg@5": 0.0431,
+      "mrr": 0.0648,
+      "warm_ndcg@5": 0.0404,
+      "cold_ndcg@5": 0.0552,
+      "p50_ms": 0.194,
+      "p95_ms": 0.245
+    },
+    {
+      "model": "Two-Tower ONNX (INT8 Quantized)",
+      "recall@5": 0.0792,
+      "ndcg@5": 0.0447,
+      "mrr": 0.065,
+      "warm_ndcg@5": 0.0424,
+      "cold_ndcg@5": 0.0552,
+      "p50_ms": 0.203,
+      "p95_ms": 0.372
+    }
+  ]
+}
