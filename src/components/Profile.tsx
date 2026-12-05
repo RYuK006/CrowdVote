@@ -5,7 +5,7 @@ import {
   Clock, Bookmark, Settings, Edit3, Flame, ExternalLink, Sparkles, X, Check,
   UserPlus, UserCheck, HeartHandshake, MessageSquare, ArrowLeft
 } from "lucide-react";
-import { auth, db } from "../firebase";
+import { auth } from "../firebase";
 import { updateProfile } from "firebase/auth";
 import { Layout } from "./Layout";
 import { Link, useParams, useNavigate } from "react-router-dom";
