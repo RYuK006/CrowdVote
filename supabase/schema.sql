@@ -110,6 +110,7 @@ CREATE INDEX IF NOT EXISTS idx_polls_status ON public.polls(status);
 CREATE INDEX IF NOT EXISTS idx_polls_is_sponsored ON public.polls(is_sponsored);
 CREATE INDEX IF NOT EXISTS idx_polls_total_votes ON public.polls(total_votes DESC);
 CREATE INDEX IF NOT EXISTS idx_polls_created_at ON public.polls(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_polls_created_by ON public.polls(created_by);
 CREATE INDEX IF NOT EXISTS idx_polls_embedding_hnsw
     ON public.polls USING hnsw (embedding extensions.vector_cosine_ops);
 
