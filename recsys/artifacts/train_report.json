@@ -1,0 +1,14 @@
+{
+  "data_source": "offline_bootstrap",
+  "device": "NVIDIA GeForce RTX 3050 6GB Laptop GPU",
+  "epochs": 15,
+  "train_seconds": 13.98,
+  "parameters": 521401,
+  "best_val_metrics": {
+    "recall@5": 0.10833333333333334,
+    "ndcg@5": 0.05974777928189088,
+    "mrr": 0.07910103922268301
+  },
+  "onnx_user_max_abs_diff": 2.4400651454925537e-07,
+  "onnx_poll_max_abs_diff": 1.341104507446289e-07
+}
