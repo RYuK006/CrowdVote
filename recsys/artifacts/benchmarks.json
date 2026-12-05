@@ -7,9 +7,9 @@
       "model": "Random Baseline",
       "recall@5": 0.025,
       "ndcg@5": 0.0125,
-      "mrr": 0.0188,
-      "warm_ndcg@5": 0.0121,
-      "cold_ndcg@5": 0.0143,
+      "mrr": 0.0189,
+      "warm_ndcg@5": 0.0169,
+      "cold_ndcg@5": 0.0,
       "p50_ms": 0.05,
       "p95_ms": 0.1
     },
@@ -17,51 +17,51 @@
       "model": "Popularity Baseline (Control)",
       "recall@5": 0.0125,
       "ndcg@5": 0.0063,
-      "mrr": 0.0158,
-      "warm_ndcg@5": 0.0077,
-      "cold_ndcg@5": 0.0,
-      "p50_ms": 0.011,
-      "p95_ms": 0.029
+      "mrr": 0.0157,
+      "warm_ndcg@5": 0.0057,
+      "cold_ndcg@5": 0.0081,
+      "p50_ms": 0.02,
+      "p95_ms": 0.021
     },
     {
       "model": "Raw MiniLM-384 Mean Cosine",
-      "recall@5": 0.0917,
-      "ndcg@5": 0.0554,
-      "mrr": 0.0731,
-      "warm_ndcg@5": 0.0678,
+      "recall@5": 0.0833,
+      "ndcg@5": 0.0517,
+      "mrr": 0.0679,
+      "warm_ndcg@5": 0.0697,
       "cold_ndcg@5": 0.0,
-      "p50_ms": 0.015,
-      "p95_ms": 0.018
+      "p50_ms": 0.023,
+      "p95_ms": 0.033
     },
     {
       "model": "Two-Tower Neural (PyTorch CPU)",
-      "recall@5": 0.075,
-      "ndcg@5": 0.0431,
-      "mrr": 0.0648,
-      "warm_ndcg@5": 0.0404,
-      "cold_ndcg@5": 0.0552,
-      "p50_ms": 0.636,
-      "p95_ms": 0.92
+      "recall@5": 0.0667,
+      "ndcg@5": 0.036,
+      "mrr": 0.0589,
+      "warm_ndcg@5": 0.0303,
+      "cold_ndcg@5": 0.0524,
+      "p50_ms": 0.761,
+      "p95_ms": 1.323
     },
     {
       "model": "Two-Tower ONNX (FP32 CPU)",
-      "recall@5": 0.075,
-      "ndcg@5": 0.0431,
-      "mrr": 0.0648,
-      "warm_ndcg@5": 0.0404,
-      "cold_ndcg@5": 0.0552,
-      "p50_ms": 0.194,
-      "p95_ms": 0.245
+      "recall@5": 0.0667,
+      "ndcg@5": 0.036,
+      "mrr": 0.0589,
+      "warm_ndcg@5": 0.0303,
+      "cold_ndcg@5": 0.0524,
+      "p50_ms": 0.207,
+      "p95_ms": 0.301
     },
     {
       "model": "Two-Tower ONNX (INT8 Quantized)",
-      "recall@5": 0.0792,
-      "ndcg@5": 0.0447,
-      "mrr": 0.065,
-      "warm_ndcg@5": 0.0424,
-      "cold_ndcg@5": 0.0552,
-      "p50_ms": 0.203,
-      "p95_ms": 0.372
+      "recall@5": 0.0708,
+      "ndcg@5": 0.0376,
+      "mrr": 0.059,
+      "warm_ndcg@5": 0.0325,
+      "cold_ndcg@5": 0.0524,
+      "p50_ms": 0.23,
+      "p95_ms": 0.636
     }
   ]
 }
