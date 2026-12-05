@@ -16,6 +16,7 @@ import { Scale } from "../formats/Scale";
 import { Rank } from "../formats/Rank";
 import { Open } from "../formats/Open";
 import { Debate } from "../debate/Debate";
+import { getOrCreateSessionId, useImpressionTracker } from "../../hooks/useImpressionTracker";
 
 const FALLBACK_SWIPE_POLLS: Poll[] = [
   {
@@ -129,6 +130,8 @@ export function Swipe() {
   const [likedPolls, setLikedPolls] = useState<Record<string, boolean>>({});
   const [savedPolls, setSavedPolls] = useState<Record<string, boolean>>({});
   const [debateCounts, setDebateCounts] = useState<Record<string, number>>({});
+  const [feedMeta, setFeedMeta] = useState<{ requestId: string; experimentGroup: "control" | "treatment"; sourceAlgo: string; latencyMs: number } | null>(null);
+  const { trackImmediate } = useImpressionTracker();
   const touchStartY = useRef<number | null>(null);
 
   useEffect(() => {
@@ -139,13 +142,18 @@ export function Swipe() {
     try {
       const currentUser = auth.currentUser;
       const token = currentUser ? await currentUser.getIdToken() : null;
-      const res = await fetch("/api/polls?limit=40", {
-        headers: token ? { Authorization: `Bearer ${token}` } : {}
-      });
+      const headers: Record<string, string> = {
+        "X-Session-Id": getOrCreateSessionId(),
+      };
+      if (token) headers["Authorization"] = `Bearer ${token}`;
+
+      const res = await fetch("/api/polls?limit=40&envelope=true", { headers });
       if (res.ok) {
         const data = await res.json();
-        if (Array.isArray(data) && data.length > 0) {
-          setPolls(data);
+        const list = Array.isArray(data) ? data : Array.isArray(data?.polls) ? data.polls : [];
+        if (data?.meta) setFeedMeta(data.meta);
+        if (list.length > 0) {
+          setPolls(list);
         } else {
           setPolls(FALLBACK_SWIPE_POLLS);
         }
@@ -161,6 +169,24 @@ export function Swipe() {
   };
 
   const currentPoll = polls[currentIndex] || polls[0];
+
+  // Track Swipe impression when user dwells >= 600ms on a card
+  useEffect(() => {
+    if (!currentPoll?.id || !feedMeta) return;
+    const t0 = performance.now();
+    const timer = window.setTimeout(() => {
+      trackImmediate({
+        requestId: feedMeta.requestId,
+        pollId: currentPoll.id,
+        rankPosition: currentIndex,
+        experimentGroup: feedMeta.experimentGroup,
+        sourceAlgo: feedMeta.sourceAlgo,
+        latencyMs: feedMeta.latencyMs,
+        dwellMs: Math.round(performance.now() - t0),
+      });
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [currentPoll?.id, currentIndex, feedMeta, trackImmediate]);
 
   // Fetch debate count for current poll
   useEffect(() => {
@@ -267,7 +293,8 @@ export function Swipe() {
         body: JSON.stringify({
           pollId: currentPoll.id,
           selectedOption: optionValue,
-          confidence: 100
+          confidence: 100,
+          requestId: feedMeta?.requestId,
         })
       });
 
