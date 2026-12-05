@@ -16,7 +16,6 @@ CATEGORIES: List[str] = [
     "Science",
     "Sports",
     "Finance",
-    "Tech & AI",
     "Pop Culture",
 ]
 
