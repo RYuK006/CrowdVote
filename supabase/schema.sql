@@ -4,9 +4,10 @@
 -- Includes Two-Tower vector columns, Impressions telemetry & Online A/B SQL Views
 -- ==============================================================================
 
--- 1. EXTENSIONS
-CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
-CREATE EXTENSION IF NOT EXISTS vector;
+-- 1. EXTENSIONS (isolated in extensions schema per Supabase security best practices)
+CREATE SCHEMA IF NOT EXISTS extensions;
+CREATE EXTENSION IF NOT EXISTS "uuid-ossp" WITH SCHEMA extensions;
+CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA extensions;
 
 -- 2. USERS TABLE
 CREATE TABLE IF NOT EXISTS public.users (
@@ -30,7 +31,7 @@ CREATE TABLE IF NOT EXISTS public.users (
     verified BOOLEAN DEFAULT FALSE,
     interest_tags TEXT[] DEFAULT ARRAY[]::TEXT[],
     ab_group TEXT, -- Deterministic assignment ('control' | 'treatment')
-    embedding vector(384), -- User taste vector for Two-Tower / pgvector retrieval
+    embedding extensions.vector(384), -- User taste vector for Two-Tower / pgvector retrieval
     created_at TIMESTAMPTZ DEFAULT NOW(),
     updated_at TIMESTAMPTZ DEFAULT NOW()
 );
@@ -47,7 +48,7 @@ CREATE TABLE IF NOT EXISTS public.admins (
 
 -- 4. POLLS TABLE (Supports all 5 formats: choice, versus, scale, rank, open)
 CREATE TABLE IF NOT EXISTS public.polls (
-    id TEXT PRIMARY KEY DEFAULT ('poll_' || replace(uuid_generate_v4()::TEXT, '-', '')),
+    id TEXT PRIMARY KEY DEFAULT ('poll_' || replace(extensions.uuid_generate_v4()::TEXT, '-', '')),
     title TEXT NOT NULL,
     description TEXT,
     category TEXT NOT NULL DEFAULT 'General',
@@ -98,7 +99,7 @@ CREATE TABLE IF NOT EXISTS public.polls (
     option_scores JSONB DEFAULT '{}'::jsonb,
 
     -- AI / RecSys 384-dim semantic embedding (all-MiniLM-L6-v2)
-    embedding vector(384),
+    embedding extensions.vector(384),
 
     created_at TIMESTAMPTZ DEFAULT NOW(),
     updated_at TIMESTAMPTZ DEFAULT NOW()
@@ -110,7 +111,7 @@ CREATE INDEX IF NOT EXISTS idx_polls_is_sponsored ON public.polls(is_sponsored);
 CREATE INDEX IF NOT EXISTS idx_polls_total_votes ON public.polls(total_votes DESC);
 CREATE INDEX IF NOT EXISTS idx_polls_created_at ON public.polls(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_polls_embedding_hnsw
-    ON public.polls USING hnsw (embedding vector_cosine_ops);
+    ON public.polls USING hnsw (embedding extensions.vector_cosine_ops);
 
 -- 5. VOTES TABLE
 CREATE TABLE IF NOT EXISTS public.votes (
@@ -133,14 +134,14 @@ CREATE INDEX IF NOT EXISTS idx_votes_created_at ON public.votes(created_at DESC)
 
 -- 6. IMPRESSIONS TABLE (Closed-Loop RecSys & A/B Telemetry)
 CREATE TABLE IF NOT EXISTS public.impressions (
-    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    id UUID PRIMARY KEY DEFAULT extensions.uuid_generate_v4(),
     request_id TEXT NOT NULL,
     user_id TEXT,
     session_id TEXT NOT NULL,
     poll_id TEXT NOT NULL REFERENCES public.polls(id) ON DELETE CASCADE,
     rank_position INT NOT NULL, -- 0-indexed position in feed/swipe
     experiment_group TEXT NOT NULL CHECK (experiment_group IN ('control', 'treatment')),
-    source_algo TEXT NOT NULL DEFAULT 'trending_baseline', -- 'trending_baseline' | 'pgvector_hybrid' | 'two_tower_onnx' | 'cold_start_topic'
+    source_algo TEXT NOT NULL DEFAULT 'trending_baseline',
     score NUMERIC,
     latency_ms NUMERIC DEFAULT 0,
     dwell_ms INT DEFAULT 0,
@@ -173,6 +174,8 @@ CREATE TABLE IF NOT EXISTS public.friends (
     CONSTRAINT unique_friend_pair UNIQUE(user1, user2)
 );
 
+CREATE INDEX IF NOT EXISTS idx_friends_user2 ON public.friends(user2);
+
 CREATE TABLE IF NOT EXISTS public.friend_requests (
     id TEXT PRIMARY KEY, -- '{from_uid}_{to_uid}'
     from_uid TEXT NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
@@ -185,6 +188,7 @@ CREATE TABLE IF NOT EXISTS public.friend_requests (
 );
 
 CREATE INDEX IF NOT EXISTS idx_friend_requests_to ON public.friend_requests(to_uid, status);
+CREATE INDEX IF NOT EXISTS idx_friend_requests_from ON public.friend_requests(from_uid, status);
 
 -- 8. GRANDMASTER STORIES CAROUSEL
 CREATE TABLE IF NOT EXISTS public.stories (
@@ -213,7 +217,7 @@ CREATE TABLE IF NOT EXISTS public.poll_likes (
 CREATE INDEX IF NOT EXISTS idx_poll_likes_poll_id ON public.poll_likes(poll_id);
 
 CREATE TABLE IF NOT EXISTS public.poll_debates (
-    id TEXT PRIMARY KEY DEFAULT ('deb_' || replace(uuid_generate_v4()::TEXT, '-', '')),
+    id TEXT PRIMARY KEY DEFAULT ('deb_' || replace(extensions.uuid_generate_v4()::TEXT, '-', '')),
     poll_id TEXT NOT NULL REFERENCES public.polls(id) ON DELETE CASCADE,
     user_id TEXT NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
     user_name TEXT,
@@ -227,10 +231,11 @@ CREATE TABLE IF NOT EXISTS public.poll_debates (
 );
 
 CREATE INDEX IF NOT EXISTS idx_poll_debates_poll_id ON public.poll_debates(poll_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_poll_debates_user_id ON public.poll_debates(user_id);
 
 -- 10. ROAST ROOM COUNCIL DEBATES
 CREATE TABLE IF NOT EXISTS public.council_debates (
-    id TEXT PRIMARY KEY DEFAULT uuid_generate_v4()::TEXT,
+    id TEXT PRIMARY KEY DEFAULT extensions.uuid_generate_v4()::TEXT,
     poll_id TEXT NOT NULL REFERENCES public.polls(id) ON DELETE CASCADE,
     seat_key TEXT NOT NULL,
     seat_name TEXT NOT NULL,
@@ -240,6 +245,8 @@ CREATE TABLE IF NOT EXISTS public.council_debates (
     confidence NUMERIC DEFAULT 85,
     created_at TIMESTAMPTZ DEFAULT NOW()
 );
+
+CREATE INDEX IF NOT EXISTS idx_council_debates_poll_id ON public.council_debates(poll_id);
 
 -- 11. ZERO-KNOWLEDGE E2EE CHAT RELAY
 CREATE TABLE IF NOT EXISTS public.user_public_keys (
@@ -253,7 +260,7 @@ CREATE TABLE IF NOT EXISTS public.user_public_keys (
 );
 
 CREATE TABLE IF NOT EXISTS public.encrypted_messages (
-    id TEXT PRIMARY KEY DEFAULT ('msg_' || replace(uuid_generate_v4()::TEXT, '-', '')),
+    id TEXT PRIMARY KEY DEFAULT ('msg_' || replace(extensions.uuid_generate_v4()::TEXT, '-', '')),
     sender_id TEXT NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
     recipient_id TEXT NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
     ciphertext TEXT NOT NULL,
@@ -266,10 +273,11 @@ CREATE TABLE IF NOT EXISTS public.encrypted_messages (
 );
 
 CREATE INDEX IF NOT EXISTS idx_encrypted_messages_pair ON public.encrypted_messages(sender_id, recipient_id, timestamp);
+CREATE INDEX IF NOT EXISTS idx_encrypted_messages_recipient ON public.encrypted_messages(recipient_id, timestamp);
 
 -- 12. GOVERNANCE: REPORTS, AUDIT LOGS, GLOBAL CONFIG
 CREATE TABLE IF NOT EXISTS public.reports (
-    id TEXT PRIMARY KEY DEFAULT ('rep_' || replace(uuid_generate_v4()::TEXT, '-', '')),
+    id TEXT PRIMARY KEY DEFAULT ('rep_' || replace(extensions.uuid_generate_v4()::TEXT, '-', '')),
     poll_id TEXT NOT NULL,
     poll_title TEXT,
     reason TEXT,
@@ -283,7 +291,7 @@ CREATE TABLE IF NOT EXISTS public.reports (
 );
 
 CREATE TABLE IF NOT EXISTS public.audit_logs (
-    id TEXT PRIMARY KEY DEFAULT ('log_' || replace(uuid_generate_v4()::TEXT, '-', '')),
+    id TEXT PRIMARY KEY DEFAULT ('log_' || replace(extensions.uuid_generate_v4()::TEXT, '-', '')),
     action TEXT NOT NULL,
     admin_uid TEXT NOT NULL,
     admin_email TEXT,
@@ -311,7 +319,7 @@ ON CONFLICT (key) DO NOTHING;
 -- ==============================================================================
 
 CREATE OR REPLACE FUNCTION public.match_polls_hybrid(
-    query_embedding vector(384),
+    query_embedding extensions.vector(384),
     filter_category TEXT DEFAULT NULL,
     only_sponsored BOOLEAN DEFAULT FALSE,
     exclude_poll_ids TEXT[] DEFAULT ARRAY[]::TEXT[],
@@ -355,6 +363,7 @@ RETURNS TABLE (
     similarity FLOAT
 )
 LANGUAGE sql STABLE
+SET search_path = public, extensions
 AS $$
     SELECT
         p.id, p.title, p.description, p.category, p.format, p.status,
@@ -378,21 +387,20 @@ AS $$
     LIMIT match_count;
 $$;
 
--- Online A/B Evaluation View (CTR + NDCG@5 + Latency by Experiment Group & Day)
-CREATE OR REPLACE VIEW public.recsys_ab_metrics_daily AS
+-- Online A/B Evaluation View (security_invoker + restricted to backend service_role)
+CREATE OR REPLACE VIEW public.recsys_ab_metrics_daily
+WITH (security_invoker = true) AS
 WITH request_ndcg AS (
     SELECT
         request_id,
         experiment_group,
         DATE_TRUNC('day', created_at)::DATE AS day,
-        -- DCG@5 over top 5 ranked items shown in each feed request
         SUM(
             CASE
                 WHEN rank_position < 5 AND voted THEN 1.0 / (LN(rank_position + 2.0) / LN(2.0))
                 ELSE 0.0
             END
         ) AS dcg_5,
-        -- Ideal k capped at 5 across ALL voted items in the request (rewards surfacing voted polls in top-5)
         LEAST(5, COUNT(*) FILTER (WHERE voted)) AS k_voted_ideal
     FROM public.impressions
     GROUP BY request_id, experiment_group, DATE_TRUNC('day', created_at)::DATE
@@ -434,16 +442,21 @@ LEFT JOIN request_idcg ri
 GROUP BY i.experiment_group, DATE_TRUNC('day', i.created_at)::DATE
 ORDER BY day DESC, i.experiment_group;
 
+REVOKE ALL ON public.recsys_ab_metrics_daily FROM anon, authenticated;
+GRANT SELECT ON public.recsys_ab_metrics_daily TO service_role;
+
 -- ==============================================================================
--- 14. ROW LEVEL SECURITY (RLS) POLICIES
--- Express Backend uses Service Role Key; Client read policies stay public-safe
+-- 14. ROW LEVEL SECURITY (RLS) POLICIES ON ALL PUBLIC TABLES
+-- Express backend uses service_role key; anon access limited strictly to public feed reads
 -- ==============================================================================
 ALTER TABLE public.users ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.admins ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.polls ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.votes ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.impressions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.stories ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.poll_debates ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.council_debates ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.poll_likes ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.follows ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.friends ENABLE ROW LEVEL SECURITY;
@@ -455,13 +468,13 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.app_config ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS "Public read polls" ON public.polls;
-CREATE POLICY "Public read polls" ON public.polls FOR SELECT USING (true);
+CREATE POLICY "Public read polls" ON public.polls FOR SELECT TO anon, authenticated USING (true);
 
 DROP POLICY IF EXISTS "Public read stories" ON public.stories;
-CREATE POLICY "Public read stories" ON public.stories FOR SELECT USING (true);
+CREATE POLICY "Public read stories" ON public.stories FOR SELECT TO anon, authenticated USING (true);
 
 DROP POLICY IF EXISTS "Public read poll_debates" ON public.poll_debates;
-CREATE POLICY "Public read poll_debates" ON public.poll_debates FOR SELECT USING (true);
+CREATE POLICY "Public read poll_debates" ON public.poll_debates FOR SELECT TO anon, authenticated USING (true);
 
-DROP POLICY IF EXISTS "Public read users profile" ON public.users;
-CREATE POLICY "Public read users profile" ON public.users FOR SELECT USING (true);
+DROP POLICY IF EXISTS "Public read council_debates" ON public.council_debates;
+CREATE POLICY "Public read council_debates" ON public.council_debates FOR SELECT TO anon, authenticated USING (true);
