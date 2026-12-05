@@ -35,18 +35,20 @@ jobs:
       run:
         working-directory: recsys
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10
         with:
           python-version: "3.12"
       - name: Install CPU test deps
-        run: uv pip install --system torch --index-url https://download.pytorch.org/whl/cpu && uv pip install --system pytest numpy onnxruntime pydantic fastapi httpx python-dotenv sentence-transformers scikit-learn onnx onnxscript
+        run: |
+          uv venv .venv --python 3.12 --allow-existing
+          uv pip install --python .venv/bin/python --torch-backend cpu pytest "numpy>=1.26.0,<2.3.0" onnxruntime pydantic fastapi httpx python-dotenv sentence-transformers scikit-learn onnx onnxscript torch
       - name: Run Two-Tower unit tests
-        run: pytest -v
+        run: .venv/bin/python -m pytest -v
       - name: Run Offline Eval Regression Gate (if artifacts present)
         run: |
           if [ -f "artifacts/poll_embeddings.npz" ] && [ -f "artifacts/user_tower.onnx" ]; then
-            python eval.py --ci
+            .venv/bin/python eval.py --ci
           else
             echo "No cached artifacts committed; skipping --ci catalog gate."
           fi
