@@ -88,3 +88,35 @@ def test_infonce_loss_decreases_on_batch():
         losses.append(float(loss.item()))
 
     assert losses[-1] < losses[0]
+
+
+def test_fastapi_health_and_recommend_endpoints():
+    artifacts_ready = (RECSYS_DIR / "artifacts" / "poll_index.npz").exists()
+    if not artifacts_ready:
+        return
+
+    from fastapi.testclient import TestClient
+    from app import app
+
+    with TestClient(app) as client:
+        health = client.get("/health")
+        assert health.status_code == 200
+        h_json = health.json()
+        assert h_json["status"] == "ok"
+        assert h_json["model_loaded"] is True
+        assert h_json["indexed_polls"] > 0
+
+        rec = client.post(
+            "/recommend",
+            json={
+                "user_id": "cold_start_ci_user",
+                "category": "AI",
+                "interest_tags": ["AI"],
+                "exclude_poll_ids": [],
+                "top_k": 5,
+            },
+        )
+        assert rec.status_code == 200
+        r_json = rec.json()
+        assert len(r_json["poll_ids"]) == 5
+        assert r_json["algo"].startswith("two_tower_onnx_")
