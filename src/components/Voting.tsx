@@ -2,9 +2,7 @@ import React, { useState, useEffect } from "react";
 import { motion } from "framer-motion";
 import { Vote, CheckCircle2, AlertCircle, Info, BarChart3, Users, Search, Swords } from "lucide-react";
 import { Layout } from "./Layout";
-import { auth, db } from "../firebase";
-import { collection, query, where, onSnapshot, doc, getDoc } from "firebase/firestore";
-import { handleFirestoreError, OperationType } from "../lib/firebase-utils";
+import { auth } from "../firebase";
 import { cn } from "../lib/utils";
 
 import { CONSTITUENCIES } from "../data";
