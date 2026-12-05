@@ -1,13 +1,14 @@
 """
 CrowdVote AI — FastAPI Two-Tower Feature Store & ONNX Inference Service
 =======================================================================
-Designed for free-tier Hugging Face Spaces (Docker SDK, 2 vCPU / 16GB RAM).
-Runs quantized/FP32 ONNX Runtime inference in <15ms with an in-memory 128-d
-poll index and Supabase feature caching.
+Supports Hugging Face Spaces (ZeroGPU Gradio SDK or Docker) and local Uvicorn.
+Runs quantized/FP32 ONNX Runtime inference in <15ms on CPU with an in-memory
+128-d poll index, Supabase feature caching, and @spaces.GPU text encoding.
 """
 
 from __future__ import annotations
 
+import asyncio
 import os
 import time
 from contextlib import asynccontextmanager
@@ -261,22 +262,24 @@ async def fetch_user_features(user_id: str) -> Tuple[List[str], List[str]]:
     voted_pids: List[str] = []
     tags: List[str] = []
 
-    async with httpx.AsyncClient(timeout=2.0) as client:
-        v_resp = await client.get(
+    async with httpx.AsyncClient(timeout=1.5) as client:
+        v_req = client.get(
             f"{url}/rest/v1/votes?select=poll_id&user_id=eq.{user_id}&order=created_at.desc&limit={MAX_HIST}",
             headers=headers,
         )
-        if v_resp.status_code == 200:
-            voted_pids = [str(r["poll_id"]) for r in v_resp.json()]
-
-        u_resp = await client.get(
+        u_req = client.get(
             f"{url}/rest/v1/users?select=interest_tags&id=eq.{user_id}",
             headers=headers,
         )
-        if u_resp.status_code == 200 and u_resp.json():
-            tags = u_resp.json()[0].get("interest_tags") or []
+        v_res, u_res = await asyncio.gather(v_req, u_req, return_exceptions=True)
 
-    state.user_cache[user_id] = (now, voted_pids, tags)
+        if isinstance(v_res, httpx.Response) and v_res.status_code == 200:
+            voted_pids = [str(r["poll_id"]) for r in v_res.json()]
+        if isinstance(u_res, httpx.Response) and u_res.status_code == 200 and u_res.json():
+            tags = u_res.json()[0].get("interest_tags") or []
+
+    if isinstance(v_res, httpx.Response) and v_res.status_code == 200:
+        state.user_cache[user_id] = (now, voted_pids, tags)
     return voted_pids, tags
 
 
