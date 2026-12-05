@@ -1,7 +1,13 @@
 import React, { useEffect, useRef, useState } from "react";
-import { 
-  Sparkles, Flame, Search, Filter, LayoutGrid, ListFilter, 
-  TrendingUp, BarChart2, ShieldCheck, ArrowRight, RefreshCw 
+import { Link } from "react-router-dom";
+import {
+  Sparkles,
+  Flame,
+  Search,
+  RefreshCw,
+  Cpu,
+  Check,
+  X,
 } from "lucide-react";
 import { Layout } from "./Layout";
 import { auth } from "../firebase";
@@ -10,6 +16,10 @@ import { cn } from "../lib/utils";
 import { PredictionMarketCard } from "./PredictionMarketCard";
 import { GrandmasterRadar } from "./GrandmasterRadar";
 import { MarketSideRail } from "./MarketSideRail";
+import {
+  getOrCreateSessionId,
+  useImpressionTracker,
+} from "../hooks/useImpressionTracker";
 
 const CATEGORIES = [
   "All",
@@ -22,6 +32,26 @@ const CATEGORIES = [
   "Sports",
 ];
 
+const TOPIC_CHOICES = ["AI", "Startups", "Crypto", "Politics", "Science", "Sports"];
+
+const ALGO_LABELS: Record<string, string> = {
+  trending_baseline: "Control • Trending",
+  cold_start_topic: "Treatment • Cold-Start Topics",
+  affinity_hybrid: "Treatment • Affinity Hybrid",
+  pgvector_hybrid: "Treatment • pgvector Cosine",
+  two_tower_onnx: "Treatment • Two-Tower ONNX",
+};
+
+interface FeedMeta {
+  requestId: string;
+  experimentGroup: "control" | "treatment";
+  sourceAlgo: string;
+  latencyMs: number;
+  coldStart?: boolean;
+  userVoteCount?: number;
+  userInterestTags?: string[];
+}
+
 export function PollsList() {
   const [polls, setPolls] = useState<Poll[]>([]);
   const [loading, setLoading] = useState(true);
@@ -32,14 +62,29 @@ export function PollsList() {
   const [hasMore, setHasMore] = useState<boolean>(true);
   const [isFetchingMore, setIsFetchingMore] = useState<boolean>(false);
   const sentinelRef = useRef<HTMLDivElement>(null);
-  const [sortBy, setSortBy] = useState<"trending" | "volume" | "newest">("trending");
+  const [sortBy, setSortBy] = useState<"personalized" | "volume" | "newest">("personalized");
+  const [feedMeta, setFeedMeta] = useState<FeedMeta | null>(null);
 
-  const fetchPolls = (cat: string, search: string, pageNum: number, replace: boolean = true) => {
+  // Cold-start interest onboarding state
+  const [selectedInterests, setSelectedInterests] = useState<string[]>([]);
+  const [savingInterests, setSavingInterests] = useState(false);
+  const [dismissOnboarding, setDismissOnboarding] = useState(false);
+
+  const { observePollElement } = useImpressionTracker();
+
+  const fetchPolls = async (
+    cat: string,
+    search: string,
+    sort: string,
+    pageNum: number,
+    replace: boolean = true
+  ) => {
     if (replace) {
       setLoading(true);
     } else {
       setIsFetchingMore(true);
     }
+
     const params = new URLSearchParams();
     if (cat !== "All") {
       if (cat === "Bounties") {
@@ -49,34 +94,57 @@ export function PollsList() {
       }
     }
     if (search.trim()) params.set("search", search.trim());
+    params.set("sort", sort);
     params.set("page", String(pageNum));
     params.set("limit", "24");
+    params.set("envelope", "true");
 
-    fetch(`/api/polls?${params.toString()}`)
-      .then((res) => res.json())
-      .then((data) => {
-        if (Array.isArray(data)) {
-          if (replace) {
-            setPolls(data);
-          } else {
-            setPolls((prev) => [...prev, ...data]);
-          }
-          setHasMore(data.length === 24);
+    try {
+      const headers: Record<string, string> = {
+        "X-Session-Id": getOrCreateSessionId(),
+      };
+      if (auth.currentUser) {
+        try {
+          const token = await auth.currentUser.getIdToken();
+          headers["Authorization"] = `Bearer ${token}`;
+        } catch {
+          // continue unauthenticated
         }
-        setLoading(false);
-        setIsFetchingMore(false);
-      })
-      .catch((err) => {
-        console.error(err);
-        setLoading(false);
-        setIsFetchingMore(false);
-      });
+      }
+
+      const res = await fetch(`/api/polls?${params.toString()}`, { headers });
+      const data = await res.json();
+      const list = Array.isArray(data) ? data : Array.isArray(data?.polls) ? data.polls : [];
+
+      if (data?.meta) {
+        setFeedMeta(data.meta);
+        if (
+          Array.isArray(data.meta.userInterestTags) &&
+          data.meta.userInterestTags.length > 0 &&
+          selectedInterests.length === 0
+        ) {
+          setSelectedInterests(data.meta.userInterestTags);
+        }
+      }
+
+      if (replace) {
+        setPolls(list);
+      } else {
+        setPolls((prev) => [...prev, ...list]);
+      }
+      setHasMore(list.length === 24);
+    } catch (err) {
+      console.error(err);
+    } finally {
+      setLoading(false);
+      setIsFetchingMore(false);
+    }
   };
 
   useEffect(() => {
     setPage(1);
-    fetchPolls(selectedCategory, searchQuery, 1, true);
-  }, [selectedCategory, searchQuery]);
+    fetchPolls(selectedCategory, searchQuery, sortBy, 1, true);
+  }, [selectedCategory, searchQuery, sortBy]);
 
   // Infinite scroll observer: automatically loads more polls when reaching bottom
   useEffect(() => {
@@ -90,21 +158,17 @@ export function PollsList() {
           setIsFetchingMore(true);
           setPage((prevPage) => {
             const nextPage = prevPage + 1;
-            fetchPolls(selectedCategory, searchQuery, nextPage, false);
+            fetchPolls(selectedCategory, searchQuery, sortBy, nextPage, false);
             return nextPage;
           });
         }
       },
-      {
-        root: null,
-        rootMargin: "300px",
-        threshold: 0.01,
-      }
+      { root: null, rootMargin: "300px", threshold: 0.01 }
     );
 
     observer.observe(sentinel);
     return () => observer.disconnect();
-  }, [hasMore, loading, isFetchingMore, selectedCategory, searchQuery]);
+  }, [hasMore, loading, isFetchingMore, selectedCategory, searchQuery, sortBy]);
 
   useEffect(() => {
     if (!auth.currentUser) return;
@@ -118,22 +182,47 @@ export function PollsList() {
     });
   }, [auth.currentUser]);
 
-  const handleVote = async (pollId: string, optionId: string) => {
-    if (!auth.currentUser) return;
-    const token = await auth.currentUser.getIdToken();
-    await fetch(`/api/polls/${pollId}/vote`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ optionId }),
-    });
-
+  const handleVote = async (pollId: string, optionId: any) => {
+    // PredictionMarketCard already sends POST /api/vote; sync local lookup map cleanly
     setVotes((prev) => ({
       ...prev,
-      [pollId]: { optionId, votedAt: new Date().toISOString() },
+      [pollId]: { selectedOption: optionId, votedAt: new Date().toISOString() },
     }));
+  };
+
+  const toggleInterestTag = (tag: string) => {
+    setSelectedInterests((prev) =>
+      prev.includes(tag) ? prev.filter((t) => t !== tag) : [...prev, tag]
+    );
+  };
+
+  const handleSaveInterests = async () => {
+    if (selectedInterests.length === 0) return;
+    if (!auth.currentUser) {
+      // Guest convenience: focus top selected category directly
+      setSelectedCategory(selectedInterests[0]);
+      setDismissOnboarding(true);
+      return;
+    }
+
+    setSavingInterests(true);
+    try {
+      const token = await auth.currentUser.getIdToken();
+      await fetch("/api/user/interests", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ interestTags: selectedInterests }),
+      });
+      setDismissOnboarding(true);
+      fetchPolls(selectedCategory, searchQuery, sortBy, 1, true);
+    } catch (err) {
+      console.error("Failed to save interests:", err);
+    } finally {
+      setSavingInterests(false);
+    }
   };
 
   return (
@@ -172,12 +261,27 @@ export function PollsList() {
         {/* 2. Hero & Command Bar */}
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 py-1 border-b border-slate-200/80 dark:border-emerald-500/15 pb-4">
           <div>
-            <h1 className="text-xl sm:text-2xl font-black tracking-tight text-slate-900 dark:text-white flex items-center gap-2">
-              <span>Feed</span>
-              <span className="text-emerald-700 dark:text-emerald-300 font-mono text-[10px] font-bold px-2.5 py-0.5 rounded-lg bg-emerald-500/15 border border-emerald-500/35 backdrop-blur-md shadow-sm">
-                ACTIVE
-              </span>
-            </h1>
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-xl sm:text-2xl font-black tracking-tight text-slate-900 dark:text-white flex items-center gap-2">
+                <span>Feed</span>
+                <span className="text-emerald-700 dark:text-emerald-300 font-mono text-[10px] font-bold px-2.5 py-0.5 rounded-lg bg-emerald-500/15 border border-emerald-500/35 backdrop-blur-md shadow-sm">
+                  ACTIVE
+                </span>
+              </h1>
+              {feedMeta && (
+                <Link
+                  to="/analytics"
+                  className="inline-flex items-center gap-1.5 text-[10px] sm:text-[11px] font-mono px-2.5 py-0.5 rounded-lg bg-white/70 dark:bg-[#121722]/70 border border-slate-200/80 dark:border-emerald-500/25 text-slate-600 dark:text-slate-300 hover:border-emerald-500/50 transition-colors"
+                  title="Inspect live Two-Tower RecSys & A/B Telemetry"
+                >
+                  <Cpu className="w-3 h-3 text-emerald-500" />
+                  <span>{ALGO_LABELS[feedMeta.sourceAlgo] || feedMeta.sourceAlgo}</span>
+                  <span className="text-emerald-600 dark:text-emerald-400 font-bold">
+                    {feedMeta.latencyMs}ms
+                  </span>
+                </Link>
+              )}
+            </div>
             <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 mt-1 max-w-xl leading-relaxed">
               Cast calibrated signals across decentralized forecasting topics. Signal consensus shifts in real-time.
             </p>
@@ -195,6 +299,61 @@ export function PollsList() {
             />
           </div>
         </div>
+
+        {/* Cold-Start Onboarding Strip (shown when user has < 3 votes and hasn't dismissed) */}
+        {feedMeta?.coldStart && !dismissOnboarding && (
+          <div className="p-3.5 sm:p-4 rounded-2xl bg-emerald-500/10 dark:bg-emerald-950/25 backdrop-blur-xl border border-emerald-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-sm">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2 text-xs font-mono font-bold text-emerald-700 dark:text-emerald-300 uppercase tracking-wider">
+                <Sparkles className="w-3.5 h-3.5 text-emerald-500" />
+                <span>Cold-Start Calibrator • Pick 2+ Topics</span>
+              </div>
+              <p className="text-xs text-slate-600 dark:text-slate-300">
+                Help the Two-Tower neural ranker initialize your taste vector before your first 3 votes.
+              </p>
+              <div className="flex flex-wrap gap-1.5 pt-1">
+                {TOPIC_CHOICES.map((topic) => {
+                  const picked = selectedInterests.includes(topic);
+                  return (
+                    <button
+                      key={topic}
+                      type="button"
+                      onClick={() => toggleInterestTag(topic)}
+                      className={cn(
+                        "px-2.5 py-1 rounded-lg text-xs font-mono font-semibold border transition-all flex items-center gap-1",
+                        picked
+                          ? "bg-emerald-500 text-slate-950 border-emerald-400 shadow-sm"
+                          : "bg-white/70 dark:bg-[#0e1219]/70 text-slate-700 dark:text-slate-300 border-slate-200/80 dark:border-emerald-500/20 hover:border-emerald-500/50"
+                      )}
+                    >
+                      {picked && <Check className="w-3 h-3" />}
+                      {topic}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+              <button
+                type="button"
+                disabled={selectedInterests.length === 0 || savingInterests}
+                onClick={handleSaveInterests}
+                className="px-3.5 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-slate-950 font-bold text-xs shadow-sm transition-all"
+              >
+                {savingInterests ? "Tuning..." : "Tune My Feed"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setDismissOnboarding(true)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white transition-colors"
+                title="Dismiss"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* 3. Grandmaster Forecasting Radar Strip */}
         <GrandmasterRadar />
@@ -237,9 +396,9 @@ export function PollsList() {
               onChange={(e) => setSortBy(e.target.value as any)}
               className="bg-white/75 dark:bg-[#0e1219]/75 backdrop-blur-xl border border-slate-200/80 dark:border-emerald-500/25 rounded-xl px-2.5 py-1.5 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500 shadow-sm"
             >
-              <option value="trending">🔥 Highest Velocity</option>
+              <option value="personalized">⚡ AI Personalized (A/B Live)</option>
               <option value="volume">📊 Signal Volume</option>
-              <option value="newest">⚡ Newest Listings</option>
+              <option value="newest">🕒 Newest Listings</option>
             </select>
           </div>
         </div>
@@ -254,20 +413,25 @@ export function PollsList() {
                 <span>Calibrating Neural Prediction Matrix...</span>
               </div>
             ) : polls.length === 0 ? (
-              <div className="py-24 text-center text-slate-600 dark:text-slate-400 text-sm bg-white dark:bg-[#0e1219] border border-slate-200 dark:border-[#1e2533] rounded-2xl p-8">
+              <div className="py-24 text-center text-slate-600 dark:text-slate-400 text-sm bg-white/75 dark:bg-[#0e1219]/75 backdrop-blur-xl border border-slate-200/80 dark:border-emerald-500/20 rounded-2xl p-8">
                 No prediction markets found matching your filters.
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {polls.map((poll) => {
+                {polls.map((poll, idx) => {
                   const userVote = votes[poll.id];
+                  const votedOption =
+                    userVote?.selectedOption ?? userVote?.optionId ?? poll.votedOption;
                   return (
                     <PredictionMarketCard
                       key={poll.id}
                       poll={poll}
                       currentUser={auth.currentUser}
-                      hasVoted={Boolean(userVote)}
-                      userVoteOption={userVote?.optionId}
+                      hasVoted={Boolean(userVote || poll.hasVoted)}
+                      userVoteOption={votedOption}
+                      rankPosition={idx}
+                      feedMeta={feedMeta}
+                      observePollElement={observePollElement}
                       onVote={handleVote}
                     />
                   );
