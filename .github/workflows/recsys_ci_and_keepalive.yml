@@ -1,0 +1,52 @@
+name: RecSys Regression Gate & Free-Tier Keep-Alive
+
+on:
+  pull_request:
+    paths:
+      - "recsys/**"
+      - "supabase/**"
+  schedule:
+    # Ping every 12 hours so Supabase Free (7-day pause) and HF Space (48h sleep) stay warm at Rs 0
+    - cron: "0 */12 * * *"
+  workflow_dispatch:
+
+jobs:
+  keepalive:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping Supabase REST & Hugging Face Space
+        run: |
+          if [ -n "${{ secrets.SUPABASE_URL }}" ] && [ -n "${{ secrets.SUPABASE_ANON_KEY }}" ]; then
+            curl -sf -H "apikey: ${{ secrets.SUPABASE_ANON_KEY }}" "${{ secrets.SUPABASE_URL }}/rest/v1/polls?select=id&limit=1" > /dev/null && echo "Supabase awake"
+          else
+            echo "SUPABASE secrets not set yet; skipping ping."
+          fi
+
+          if [ -n "${{ secrets.HF_SPACE_URL }}" ]; then
+            curl -sf "${{ secrets.HF_SPACE_URL }}/health" > /dev/null && echo "HF Space awake"
+          else
+            echo "HF_SPACE_URL secret not set yet; skipping ping."
+          fi
+
+  recsys-eval-ci:
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    defaults:
+      run:
+        working-directory: recsys
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - name: Install CPU test deps
+        run: uv pip install --system torch --index-url https://download.pytorch.org/whl/cpu && uv pip install --system pytest numpy onnxruntime pydantic fastapi httpx python-dotenv sentence-transformers scikit-learn onnx onnxscript
+      - name: Run Two-Tower unit tests
+        run: pytest -v
+      - name: Run Offline Eval Regression Gate (if artifacts present)
+        run: |
+          if [ -f "artifacts/poll_embeddings.npz" ] && [ -f "artifacts/user_tower.onnx" ]; then
+            python eval.py --ci
+          else
+            echo "No cached artifacts committed; skipping --ci catalog gate."
+          fi
