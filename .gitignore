@@ -145,3 +145,11 @@ vite.config.ts.timestamp-*
 
 # Firebase
 serviceAccountKey.json
+
+# Python / ML Virtualenv & Cache
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+recsys/artifacts/*.pt
+
