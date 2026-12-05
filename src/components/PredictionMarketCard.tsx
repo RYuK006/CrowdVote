@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { 
   Sparkles, CheckCircle2, Heart, MessageSquare, Share2, 
@@ -11,12 +11,23 @@ import { Choice } from "./formats/Choice";
 import { Scale } from "./formats/Scale";
 import { Rank } from "./formats/Rank";
 import { Open } from "./formats/Open";
+import type { ImpressionPayload } from "../hooks/useImpressionTracker";
+
+interface FeedTelemetryMeta {
+  requestId: string;
+  experimentGroup: "control" | "treatment";
+  sourceAlgo: string;
+  latencyMs: number;
+}
 
 interface PredictionMarketCardProps {
   poll: Poll;
   currentUser: any;
   hasVoted?: boolean;
   userVoteOption?: any;
+  rankPosition?: number;
+  feedMeta?: FeedTelemetryMeta | null;
+  observePollElement?: (el: HTMLElement | null, payload: ImpressionPayload | null) => void;
   onVote?: (pollId: string, optionId: any) => Promise<void>;
 }
 
@@ -48,9 +59,13 @@ export function PredictionMarketCard({
   currentUser,
   hasVoted: initialHasVoted = false,
   userVoteOption: initialUserVoteOption,
+  rankPosition = 0,
+  feedMeta,
+  observePollElement,
   onVote,
 }: PredictionMarketCardProps) {
   const navigate = useNavigate();
+  const cardRef = useRef<HTMLDivElement | null>(null);
   const [poll, setPoll] = useState<Poll>(initialPoll);
   const [hasVoted, setHasVoted] = useState(initialHasVoted || initialPoll.hasVoted || false);
   const [selectedOption, setSelectedOption] = useState<any>(initialUserVoteOption || initialPoll.votedOption);
@@ -59,6 +74,24 @@ export function PredictionMarketCard({
   const [copiedLink, setCopiedLink] = useState(false);
   const [isVoting, setIsVoting] = useState(false);
   const [commentsCount, setCommentsCount] = useState(Math.floor(Math.random() * 30) + 5);
+
+  useEffect(() => {
+    setPoll(initialPoll);
+    setHasVoted(initialHasVoted || initialPoll.hasVoted || false);
+    setSelectedOption(initialUserVoteOption ?? initialPoll.votedOption);
+  }, [initialPoll, initialHasVoted, initialUserVoteOption]);
+
+  useEffect(() => {
+    if (!observePollElement || !feedMeta || !cardRef.current) return;
+    observePollElement(cardRef.current, {
+      requestId: feedMeta.requestId,
+      pollId: poll.id,
+      rankPosition,
+      experimentGroup: feedMeta.experimentGroup,
+      sourceAlgo: feedMeta.sourceAlgo,
+      latencyMs: feedMeta.latencyMs,
+    });
+  }, [observePollElement, feedMeta, poll.id, rankPosition]);
 
   const authorHandle = (poll as any).authorHandle || (poll.createdBy
     ? `node_${poll.createdBy.slice(0, 6)}`
@@ -126,7 +159,8 @@ export function PredictionMarketCard({
         body: JSON.stringify({
           pollId: poll.id,
           selectedOption: optionValue,
-          confidence: 100
+          confidence: 100,
+          requestId: feedMeta?.requestId
         })
       });
 
@@ -180,6 +214,7 @@ export function PredictionMarketCard({
 
   return (
     <div 
+      ref={cardRef}
       className="group relative bg-white/75 dark:bg-[#0e1219]/75 backdrop-blur-xl hover:bg-white/95 dark:hover:bg-[#121722]/95 border border-slate-200/80 dark:border-emerald-500/20 hover:border-emerald-500/50 rounded-2xl p-4 sm:p-5 transition-all duration-300 shadow-sm hover:shadow-xl hover:shadow-emerald-500/10 flex flex-col justify-between"
     >
       {/* 1. Header Meta Bar */}
