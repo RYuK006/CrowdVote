@@ -12,7 +12,7 @@ import os
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 import numpy as np
@@ -20,6 +20,16 @@ import onnxruntime as ort
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
+
+try:
+    import spaces  # type: ignore[import-not-found]
+except Exception:
+    spaces = None  # type: ignore[assignment]
+
+try:
+    import gradio as gr  # type: ignore[import-not-found]
+except Exception:
+    gr = None  # type: ignore[assignment]
 
 from features import CATEGORIES, build_poll_text, map_category_idx, map_format_idx
 
@@ -31,11 +41,48 @@ NUM_CATS = len(CATEGORIES)
 load_dotenv(ROOT_DIR / ".env")
 
 
+def _zero_gpu(duration: int = 20):
+    """Apply Hugging Face @spaces.GPU decorator when running on ZeroGPU, else no-op."""
+    if spaces is not None and hasattr(spaces, "GPU"):
+        return spaces.GPU(duration=duration)
+    return lambda fn: fn
+
+
+@_zero_gpu(duration=20)
+def _encode_poll_text_zero_gpu(text: str) -> List[float]:
+    """Encode poll text with MiniLM-L6-v2 inside an isolated ZeroGPU worker or CPU fallback."""
+    from sentence_transformers import SentenceTransformer
+
+    dev = "cpu"
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            dev = "cuda"
+    except Exception:
+        dev = "cpu"
+    encoder = SentenceTransformer("sentence-transformers/all-MiniLM-L6-v2", device=dev)
+    vec = encoder.encode([text], normalize_embeddings=True)[0]
+    return vec.astype(np.float32).tolist()
+
+
+def _encode_poll_text(text: str) -> np.ndarray:
+    """Return L2-normalized 384-d text vector using ZeroGPU when active or cached CPU encoder."""
+    if spaces is not None:
+        return np.array(_encode_poll_text_zero_gpu(text), dtype=np.float32)
+    if state.text_encoder is None:
+        from sentence_transformers import SentenceTransformer
+
+        state.text_encoder = SentenceTransformer("sentence-transformers/all-MiniLM-L6-v2", device="cpu")
+    return state.text_encoder.encode([text], normalize_embeddings=True)[0].astype(np.float32)
+
+
 class RecommendRequest(BaseModel):
     user_id: str
     category: Optional[str] = None
     only_sponsored: bool = False
     exclude_poll_ids: List[str] = []
+    interest_tags: List[str] = []
     top_k: int = 24
 
 
@@ -53,6 +100,7 @@ class State:
     id_to_idx: Dict[str, int] = {}
     poll_vectors_128: Optional[np.ndarray] = None  # (N, 128)
     raw_text_384: Dict[str, np.ndarray] = {}        # pid -> (384,)
+    titles: Dict[str, str] = {}                     # pid -> title
     cat_ids: Optional[np.ndarray] = None
     categories: List[str] = []
     sponsored_flags: Optional[np.ndarray] = None
@@ -91,8 +139,12 @@ def load_artifacts_and_index() -> None:
     emb_path = ARTIFACTS_DIR / "poll_embeddings.npz"
     if emb_path.exists():
         emb_npz = np.load(emb_path, allow_pickle=False)
-        for pid, vec in zip(emb_npz["poll_ids"], emb_npz["embeddings"]):
-            state.raw_text_384[str(pid)] = vec.astype(np.float32)
+        titles_arr = emb_npz["titles"] if "titles" in emb_npz.files else []
+        for idx, (pid, vec) in enumerate(zip(emb_npz["poll_ids"], emb_npz["embeddings"])):
+            pid_str = str(pid)
+            state.raw_text_384[pid_str] = vec.astype(np.float32)
+            if idx < len(titles_arr):
+                state.titles[pid_str] = str(titles_arr[idx])
 
     idx_path = ARTIFACTS_DIR / "poll_index.npz"
     if idx_path.exists():
@@ -111,6 +163,12 @@ def load_artifacts_and_index() -> None:
     refresh_from_supabase_sync()
 
 
+def ensure_index_loaded() -> None:
+    """Lazy-load ONNX sessions and poll index if lifespan was bypassed."""
+    if state.user_session is None or state.poll_vectors_128 is None:
+        load_artifacts_and_index()
+
+
 def refresh_from_supabase_sync() -> None:
     url, key = _supabase_cfg()
     if not url or not key or state.poll_session is None:
@@ -118,7 +176,7 @@ def refresh_from_supabase_sync() -> None:
     try:
         headers = {"apikey": key, "Authorization": f"Bearer {key}"}
         resp = httpx.get(
-            f"{url}/rest/v1/polls?select=id,category,format,status,is_sponsored,total_votes,embedding&status=in.(open,active)&limit=2000",
+            f"{url}/rest/v1/polls?select=id,title,category,format,status,is_sponsored,total_votes,embedding&status=in.(open,active)&limit=2000",
             headers=headers,
             timeout=10.0,
         )
@@ -155,6 +213,8 @@ def refresh_from_supabase_sync() -> None:
                 continue
 
             pids.append(pid)
+            if r.get("title"):
+                state.titles[pid] = str(r["title"])
             text_vecs.append(vec)
             cat_str = str(r.get("category") or "General")
             cats.append(cat_str)
@@ -231,6 +291,7 @@ app = FastAPI(title="CrowdVote Two-Tower RecSys Feature Store", version="0.2.0",
 
 @app.get("/health")
 def health():
+    ensure_index_loaded()
     return {
         "status": "ok",
         "model_loaded": state.user_session is not None and state.poll_session is not None,
@@ -239,13 +300,22 @@ def health():
     }
 
 
-@app.post("/recommend")
-async def recommend(req: RecommendRequest):
+async def _rank_with_two_tower(
+    user_id: str,
+    category: Optional[str] = None,
+    only_sponsored: bool = False,
+    exclude_poll_ids: Optional[List[str]] = None,
+    top_k: int = 24,
+    extra_interests: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    ensure_index_loaded()
     t0 = time.perf_counter()
     if state.user_session is None or state.poll_vectors_128 is None or len(state.poll_ids) == 0:
         raise HTTPException(status_code=503, detail="Two-Tower ONNX index not initialized")
 
-    voted_pids, interest_tags = await fetch_user_features(req.user_id)
+    voted_pids, interest_tags = await fetch_user_features(user_id)
+    if extra_interests:
+        interest_tags = list(dict.fromkeys([*interest_tags, *extra_interests]))
 
     hist_embs = np.zeros((1, MAX_HIST, 384), dtype=np.float32)
     hist_mask = np.zeros((1, MAX_HIST), dtype=np.float32)
@@ -283,31 +353,49 @@ async def recommend(req: RecommendRequest):
     sim = state.poll_vectors_128 @ user_vec
     scores = 0.85 * sim + (0.15 * state.pop_scores if state.pop_scores is not None else 0.0)
 
-    exclude_set = set(req.exclude_poll_ids)
-    # Apply filters cleanly
-    if req.category and req.category != "All":
-        cat_mask = np.array([c == req.category for c in state.categories], dtype=bool)
+    exclude_set = set(exclude_poll_ids or [])
+    if category and category != "All":
+        cat_mask = np.array([c == category for c in state.categories], dtype=bool)
         scores = np.where(cat_mask, scores, -1e9)
-    if req.only_sponsored and state.sponsored_flags is not None:
+    if only_sponsored and state.sponsored_flags is not None:
         scores = np.where(state.sponsored_flags, scores, -1e9)
     for ex_id in exclude_set:
         idx = state.id_to_idx.get(ex_id)
         if idx is not None:
             scores[idx] = -1e9
 
-    k = min(req.top_k, len(state.poll_ids))
+    k = min(max(1, top_k), len(state.poll_ids))
     top_indices = np.argsort(-scores)[:k]
-    ranked_ids = [state.poll_ids[int(i)] for i in top_indices if scores[int(i)] > -1e8]
+    kept = [int(i) for i in top_indices if scores[int(i)] > -1e8]
 
     return {
-        "poll_ids": ranked_ids,
+        "poll_ids": [state.poll_ids[i] for i in kept],
+        "scores": [float(scores[i]) for i in kept],
         "algo": f"two_tower_onnx_{state.quant_mode}",
         "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
     }
 
 
+@app.post("/recommend")
+async def recommend(req: RecommendRequest):
+    ranked = await _rank_with_two_tower(
+        user_id=req.user_id,
+        category=req.category,
+        only_sponsored=req.only_sponsored,
+        exclude_poll_ids=req.exclude_poll_ids,
+        top_k=req.top_k,
+        extra_interests=req.interest_tags,
+    )
+    return {
+        "poll_ids": ranked["poll_ids"],
+        "algo": ranked["algo"],
+        "latency_ms": ranked["latency_ms"],
+    }
+
+
 @app.post("/embed-poll")
 async def embed_poll(req: EmbedPollRequest):
+    ensure_index_loaded()
     url, key = _supabase_cfg()
     if not url or not key or state.poll_session is None:
         return {"updated": False}
@@ -319,13 +407,8 @@ async def embed_poll(req: EmbedPollRequest):
             raise HTTPException(status_code=404, detail="Poll not found in Supabase")
         poll_row = resp.json()[0]
 
-        if state.text_encoder is None:
-            from sentence_transformers import SentenceTransformer
-
-            state.text_encoder = SentenceTransformer("sentence-transformers/all-MiniLM-L6-v2", device="cpu")
-
         text = build_poll_text(poll_row)
-        vec_384 = state.text_encoder.encode([text], normalize_embeddings=True)[0].astype(np.float32)
+        vec_384 = _encode_poll_text(text)
 
         await client.patch(
             f"{url}/rest/v1/polls?id=eq.{req.poll_id}",
@@ -334,6 +417,8 @@ async def embed_poll(req: EmbedPollRequest):
         )
 
     state.raw_text_384[req.poll_id] = vec_384
+    if poll_row.get("title"):
+        state.titles[req.poll_id] = str(poll_row["title"])
     refresh_from_supabase_sync()
     return {"updated": True, "poll_id": req.poll_id}
 
@@ -342,3 +427,103 @@ async def embed_poll(req: EmbedPollRequest):
 def reload_index():
     load_artifacts_and_index()
     return {"reloaded": True, "indexed_polls": len(state.poll_ids)}
+
+
+def _build_gradio_demo():
+    if gr is None:
+        return None
+
+    async def ui_recommend(user_id: str, category: str, interests: List[str], top_k: int):
+        res = await _rank_with_two_tower(
+            user_id=(user_id or "").strip() or "cold_start_demo",
+            category=None if category == "All" else category,
+            top_k=int(top_k),
+            extra_interests=interests or [],
+        )
+        rows = [
+            [
+                rank,
+                pid,
+                state.titles.get(pid, pid),
+                state.categories[state.id_to_idx[pid]] if pid in state.id_to_idx else "",
+                round(score, 4),
+            ]
+            for rank, (pid, score) in enumerate(zip(res["poll_ids"], res["scores"]), start=1)
+        ]
+        meta = f"**Algo:** `{res['algo']}` | **Latency:** `{res['latency_ms']} ms` | **Indexed Polls:** `{len(state.poll_ids)}`"
+        return meta, rows
+
+    def ui_semantic_probe(poll_text: str, top_k: int):
+        ensure_index_loaded()
+        query = (poll_text or "").strip()
+        if not query or not state.raw_text_384:
+            return "Enter a poll thesis to search the 383-poll index.", []
+        q = _encode_poll_text(query)
+        q_norm = np.linalg.norm(q)
+        if q_norm > 0:
+            q = q / q_norm
+        scored = [
+            (float(np.dot(q, state.raw_text_384[pid])), pid)
+            for pid in state.poll_ids
+            if pid in state.raw_text_384
+        ]
+        scored.sort(reverse=True)
+        rows = [
+            [
+                rank,
+                pid,
+                state.titles.get(pid, pid),
+                state.categories[state.id_to_idx[pid]] if pid in state.id_to_idx else "",
+                round(sim, 4),
+            ]
+            for rank, (sim, pid) in enumerate(scored[: int(top_k)], start=1)
+        ]
+        mode = "ZeroGPU" if spaces is not None else "CPU"
+        return f"Encoded 384-d MiniLM vector ({mode}) across `{len(state.raw_text_384)}` polls.", rows
+
+    with gr.Blocks(title="CrowdVote AI — Two-Tower ONNX Recommender") as blocks:
+        gr.Markdown(
+            "# CrowdVote AI — Two-Tower ONNX Recommender\n"
+            "API endpoints `/health`, `/recommend`, and `/embed-poll` run on FastAPI + ONNX Runtime CPU (`0` GPU quota used per feed fetch)."
+        )
+        with gr.Tab("Two-Tower ONNX Feed"):
+            with gr.Row():
+                uid_in = gr.Textbox(value="cold_start_demo", label="User ID (Supabase UID or cold-start ID)")
+                cat_in = gr.Dropdown(choices=["All", *CATEGORIES], value="All", label="Category Filter")
+                topk_in = gr.Slider(minimum=3, maximum=24, step=1, value=8, label="Top K")
+            int_in = gr.CheckboxGroup(choices=list(CATEGORIES), value=["AI", "Startups"], label="Cold-Start Interest Tags")
+            run_btn = gr.Button("Rank Feed with Two-Tower ONNX", variant="primary")
+            meta_out = gr.Markdown()
+            tbl_out = gr.Dataframe(headers=["Rank", "Poll ID", "Title", "Category", "Score"], interactive=False)
+            run_btn.click(fn=ui_recommend, inputs=[uid_in, cat_in, int_in, topk_in], outputs=[meta_out, tbl_out])
+        with gr.Tab("ZeroGPU Semantic Probe"):
+            probe_in = gr.Textbox(label="Custom Poll Thesis", placeholder="Will open-weight models beat proprietary APIs?")
+            probe_k = gr.Slider(minimum=3, maximum=15, step=1, value=5, label="Top Matches")
+            probe_btn = gr.Button("Encode & Search via MiniLM-384")
+            probe_meta = gr.Markdown()
+            probe_tbl = gr.Dataframe(headers=["Rank", "Poll ID", "Title", "Category", "Cosine Sim"], interactive=False)
+            probe_btn.click(fn=ui_semantic_probe, inputs=[probe_in, probe_k], outputs=[probe_meta, probe_tbl])
+    return blocks
+
+
+demo = _build_gradio_demo()
+if demo is not None and gr is not None:
+    try:
+        app = gr.mount_gradio_app(app, demo, path="/", ssr_mode=False)
+    except TypeError:
+        app = gr.mount_gradio_app(app, demo, path="/")
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    if spaces is not None:
+        cfg = getattr(getattr(spaces, "config", None), "Config", None)
+        if getattr(cfg, "zero_gpu", False) and hasattr(spaces, "zero") and hasattr(spaces.zero, "startup"):
+            try:
+                spaces.zero.startup()
+            except Exception as exc:
+                print(f"⚠️ ZeroGPU startup hook warning: {exc}")
+
+    port = int(os.getenv("PORT", "7860"))
+    uvicorn.run(app, host="0.0.0.0", port=port)
